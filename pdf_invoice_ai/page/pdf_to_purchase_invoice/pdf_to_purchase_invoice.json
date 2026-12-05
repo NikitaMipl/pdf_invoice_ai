@@ -1,0 +1,9 @@
+{
+ "doctype": "Page",
+ "name": "pdf-to-purchase-invoice",
+ "page_name": "pdf-to-purchase-invoice",
+ "module": "PDF Invoice AI",
+ "standard": "Yes",
+ "title": "PDF to Purchase Invoice",
+ "roles": []
+}

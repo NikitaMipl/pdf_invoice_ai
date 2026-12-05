@@ -1,0 +1,50 @@
+.pdf-invoice-ai {
+	max-width: 1100px;
+	margin: 0 auto;
+}
+
+.pdf-ai-upload,
+.pdf-ai-links,
+.pdf-ai-fields,
+.pdf-ai-items-heading {
+	display: flex;
+	align-items: flex-end;
+	gap: 16px;
+	margin: 20px 0;
+}
+
+.pdf-ai-upload {
+	align-items: center;
+}
+
+.pdf-ai-links > div,
+.pdf-ai-fields > .form-group {
+	flex: 1;
+	min-width: 0;
+}
+
+.pdf-ai-privacy {
+	margin-top: 12px;
+}
+
+.pdf-ai-items-heading {
+	justify-content: space-between;
+	align-items: center;
+}
+
+.pdf-ai-items-heading h4 {
+	margin: 0;
+}
+
+.pdf-ai-items th:last-child,
+.pdf-ai-items td:last-child {
+	width: 1%;
+	white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+	.pdf-ai-links,
+	.pdf-ai-fields {
+		display: block;
+	}
+}
