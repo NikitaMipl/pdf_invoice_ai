@@ -1,6 +1,6 @@
 frappe.ui.form.on("PDF AI Settings", {
 	refresh(frm) {
-		["Anthropic", "OpenAI", "Gemini"].forEach((provider) => {
+		["Anthropic", "OpenAI", "Gemini", "NVIDIA"].forEach((provider) => {
 			frm.add_custom_button(
 				provider,
 				() => {

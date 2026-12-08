@@ -1,21 +1,32 @@
-"""Talks to the AI providers (Anthropic, OpenAI, Google Gemini) over plain HTTPS.
+"""Talks to the AI providers (Anthropic, OpenAI, Google Gemini, NVIDIA) over plain HTTPS.
 
 Only `requests` is needed, which Frappe already includes.
+NVIDIA scanned-PDF support additionally needs the optional `pymupdf` package.
 """
 import base64
+import io
 import json
+import time
 
 import frappe
 import requests
 from frappe import _
 
-TIMEOUT = 300
+TIMEOUT = 120
 GEMINI_MAX_PDF_BYTES = 18 * 1024 * 1024
+
+NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+NVIDIA_DEFAULT_VISION_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+NVIDIA_MAX_PAGES = 3
+NVIDIA_IMAGE_MAX_BYTES = 170 * 1024
+NVIDIA_MAX_TEXT_CHARS = 60000
+MIN_TEXT_CHARS = 80
 
 PROVIDERS = {
     "Anthropic": {"key": "anthropic_api_key", "model": "anthropic_model", "default_model": "claude-sonnet-4-6"},
     "OpenAI": {"key": "openai_api_key", "model": "openai_model", "default_model": "gpt-4o"},
     "Gemini": {"key": "gemini_api_key", "model": "gemini_model", "default_model": "gemini-2.5-flash"},
+    "NVIDIA": {"key": "nvidia_api_key", "model": "nvidia_model", "default_model": "nvidia/nemotron-3.5-lightning-30b-a3b"},
 }
 
 EXTRACTION_PROMPT = """You are an accounts-payable data extraction assistant.
@@ -58,8 +69,12 @@ Rules:
 # Public API
 # --------------------------------------------------------------------------
 def extract(pdf_bytes, provider, model_override, settings):
-    """Returns (data_dict, model_name_used)."""
+    """Returns (data_dict, model_label_used)."""
     api_key, model = _credentials(provider, model_override, settings)
+
+    if provider == "NVIDIA":
+        return _nvidia_extract(pdf_bytes, api_key, model, settings)
+
     text = _call(provider, api_key, model, EXTRACTION_PROMPT, pdf_bytes, json_mode=True)
     return _parse_json(text), model
 
@@ -95,9 +110,12 @@ def _call(provider, api_key, model, prompt, pdf_bytes, json_mode):
         if pdf_bytes and len(pdf_bytes) > GEMINI_MAX_PDF_BYTES:
             frappe.throw(_("This PDF is too large for Gemini (limit about 18 MB). Use another provider."))
         return _gemini(api_key, model, prompt, b64, json_mode)
+    if provider == "NVIDIA":
+        return _nvidia_chat(api_key, model, prompt)
     frappe.throw(_("Unknown AI provider: {0}").format(provider))
 
 
+# ---- Anthropic -----------------------------------------------------------
 def _anthropic(api_key, model, prompt, b64):
     content = []
     if b64:
@@ -114,6 +132,7 @@ def _anthropic(api_key, model, prompt, b64):
     return "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
 
 
+# ---- OpenAI --------------------------------------------------------------
 def _openai(api_key, model, prompt, b64, json_mode):
     content = []
     if b64:
@@ -144,6 +163,7 @@ def _openai(api_key, model, prompt, b64, json_mode):
     return text
 
 
+# ---- Gemini --------------------------------------------------------------
 def _gemini(api_key, model, prompt, b64, json_mode):
     parts = []
     if b64:
@@ -166,11 +186,102 @@ def _gemini(api_key, model, prompt, b64, json_mode):
     return "".join(p.get("text", "") for p in parts)
 
 
+# ---- NVIDIA (OpenAI-compatible chat completions, no native PDF input) ----
+def _nvidia_extract(pdf_bytes, api_key, text_model, settings):
+    text = _pdf_text(pdf_bytes)
+
+    # 1) PDF with selectable text -> text model
+    if len(text.strip()) >= MIN_TEXT_CHARS:
+        prompt = EXTRACTION_PROMPT + '\n\nDocument text:\n"""\n' + text[:NVIDIA_MAX_TEXT_CHARS] + '\n"""'
+        out = _nvidia_chat(api_key, text_model, prompt)
+        return _parse_json(out), "{0} (text)".format(text_model)
+
+    # 2) Scanned PDF -> vision model with page images
+    vision_model = settings.get("nvidia_vision_model") or NVIDIA_DEFAULT_VISION_MODEL
+    images = _pdf_page_images(pdf_bytes)
+    content = [{"type": "text", "text": EXTRACTION_PROMPT}]
+    for img_b64 in images:
+        content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + img_b64}})
+    out = _nvidia_chat(api_key, vision_model, content)
+    return _parse_json(out), "{0} (scanned pages)".format(vision_model)
+
+
+def _nvidia_chat(api_key, model, content):
+    data = _post(
+        NVIDIA_URL,
+        {
+            "Authorization": "Bearer " + api_key,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": content}],
+            "max_tokens": 8000,
+            "temperature": 0,
+            "stream": False,
+        },
+    )
+    choices = data.get("choices") or []
+    if not choices:
+        frappe.throw(_("NVIDIA returned no answer."))
+    return (choices[0].get("message") or {}).get("content") or ""
+
+
+def _pdf_text(pdf_bytes):
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        try:
+            from PyPDF2 import PdfReader
+        except ImportError:
+            return ""
+    try:
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        return "\n\n".join((page.extract_text() or "") for page in reader.pages)
+    except Exception:
+        return ""
+
+
+def _pdf_page_images(pdf_bytes):
+    try:
+        import fitz  # PyMuPDF
+    except ImportError:
+        frappe.throw(
+            _("This PDF has no selectable text (it looks scanned). NVIDIA needs the optional 'pymupdf' "
+              "package to read scanned PDFs. Install it, or use Anthropic / OpenAI / Gemini for this file.")
+        )
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    images = []
+    try:
+        for index in range(min(len(doc), NVIDIA_MAX_PAGES)):
+            page = doc[index]
+            data = b""
+            # shrink until the JPEG fits NVIDIA's inline-image size limit
+            for zoom, quality in ((1.5, 70), (1.2, 60), (1.0, 50), (0.8, 40)):
+                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+                data = pix.tobytes("jpeg", jpg_quality=quality)
+                if len(data) <= NVIDIA_IMAGE_MAX_BYTES:
+                    break
+            images.append(base64.standard_b64encode(data).decode())
+    finally:
+        doc.close()
+    return images
+
+
+# ---- shared helpers ------------------------------------------------------
 def _post(url, headers, payload):
+    logger = frappe.logger("pdf_invoice_ai")
+    host = url.split("/")[2]
+    started = time.time()
+    logger.info("Sending request to %s (model=%s)", host, payload.get("model"))
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=TIMEOUT)
     except requests.RequestException as e:
+        logger.error("Request to %s failed after %.1fs: %s", host, time.time() - started, str(e)[:200])
         frappe.throw(_("Could not reach the AI service: {0}").format(str(e)[:200]))
+    logger.info("Reply from %s: HTTP %s after %.1fs", host, response.status_code, time.time() - started)
     if response.status_code >= 400:
         frappe.throw(_("AI service error ({0}): {1}").format(response.status_code, _error_text(response)))
     return response.json()
@@ -178,10 +289,11 @@ def _post(url, headers, payload):
 
 def _error_text(response):
     try:
-        err = response.json().get("error")
+        body = response.json()
+        err = body.get("error") if isinstance(body, dict) else None
         if isinstance(err, dict):
             return str(err.get("message") or err)[:300]
-        return str(err or response.text)[:300]
+        return str(err or body.get("detail") or response.text)[:300]
     except Exception:
         return response.text[:300]
 

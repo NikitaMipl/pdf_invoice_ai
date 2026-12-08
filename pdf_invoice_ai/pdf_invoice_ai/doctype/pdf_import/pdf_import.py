@@ -24,6 +24,11 @@ class PDFImport(Document):
         )
 
     @frappe.whitelist()
+    def reset_status(self):
+        self.check_permission("write")
+        self.db_set({"status": "Pending", "error_message": ""})
+
+    @frappe.whitelist()
     def create_draft(self):
         self.check_permission("write")
         if self.created_document:
