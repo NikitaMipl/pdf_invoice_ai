@@ -1,0 +1,186 @@
+{
+ "actions": [],
+ "creation": "2026-12-05 00:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "section_provider",
+  "default_provider",
+  "section_anthropic",
+  "anthropic_api_key",
+  "anthropic_model",
+  "section_openai",
+  "openai_api_key",
+  "openai_model",
+  "section_gemini",
+  "gemini_api_key",
+  "gemini_model",
+  "nvidia_section",
+  "nvidia_api_key",
+  "nvidia_model",
+  "section_defaults",
+  "company",
+  "default_warehouse",
+  "purchase_taxes_template",
+  "column_break_1",
+  "create_supplier_if_missing",
+  "default_supplier",
+  "default_item"
+ ],
+ "fields": [
+  {
+   "fieldname": "section_provider",
+   "fieldtype": "Section Break",
+   "label": "AI Provider"
+  },
+  {
+   "default": "Anthropic",
+   "description": "Used unless a PDF Import chooses another provider. Fill in the key for the provider you pick.",
+   "fieldname": "default_provider",
+   "fieldtype": "Select",
+   "label": "Default Provider",
+   "options": "Anthropic\nOpenAI\nGemini\nNVIDIA"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "section_anthropic",
+   "fieldtype": "Section Break",
+   "label": "Anthropic (Claude)"
+  },
+  {
+   "fieldname": "anthropic_api_key",
+   "fieldtype": "Password",
+   "label": "API Key"
+  },
+  {
+   "default": "claude-sonnet-4-6",
+   "fieldname": "anthropic_model",
+   "fieldtype": "Data",
+   "label": "Model"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "section_openai",
+   "fieldtype": "Section Break",
+   "label": "OpenAI"
+  },
+  {
+   "fieldname": "openai_api_key",
+   "fieldtype": "Password",
+   "label": "API Key"
+  },
+  {
+   "default": "gpt-4o",
+   "description": "Must be a model that accepts PDF/file input",
+   "fieldname": "openai_model",
+   "fieldtype": "Data",
+   "label": "Model"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "section_gemini",
+   "fieldtype": "Section Break",
+   "label": "Google Gemini"
+  },
+  {
+   "fieldname": "gemini_api_key",
+   "fieldtype": "Password",
+   "label": "API Key"
+  },
+  {
+   "default": "gemini-2.5-flash",
+   "fieldname": "gemini_model",
+   "fieldtype": "Data",
+   "label": "Model"
+  },
+  {
+   "fieldname": "nvidia_api_key",
+   "fieldtype": "Password",
+   "label": "API Key"
+  },
+  {
+   "fieldname": "nvidia_model",
+   "fieldtype": "Data",
+   "label": "Model"
+  },
+  {
+   "fieldname": "section_defaults",
+   "fieldtype": "Section Break",
+   "label": "Defaults for Created Documents"
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "description": "Required for Purchase Receipts",
+   "fieldname": "default_warehouse",
+   "fieldtype": "Link",
+   "label": "Default Warehouse",
+   "options": "Warehouse"
+  },
+  {
+   "fieldname": "purchase_taxes_template",
+   "fieldtype": "Link",
+   "label": "Purchase Taxes and Charges Template",
+   "options": "Purchase Taxes and Charges Template"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "create_supplier_if_missing",
+   "fieldtype": "Check",
+   "label": "Create Supplier if Not Found"
+  },
+  {
+   "description": "Used when no supplier matches (and auto-create is off)",
+   "fieldname": "default_supplier",
+   "fieldtype": "Link",
+   "label": "Default Supplier",
+   "options": "Supplier"
+  },
+  {
+   "description": "Used for lines that do not match any Item",
+   "fieldname": "default_item",
+   "fieldtype": "Link",
+   "label": "Default Item",
+   "options": "Item"
+  },
+  {
+   "fieldname": "nvidia_section",
+   "fieldtype": "Section Break",
+   "label": "NVIDIA"
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-08 11:30:19.306695",
+ "modified_by": "Administrator",
+ "module": "PDF Invoice AI",
+ "name": "PDF AI Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
