@@ -154,6 +154,7 @@
    "options": "Item"
   },
   {
+   "collapsible": 1,
    "fieldname": "nvidia_section",
    "fieldtype": "Section Break",
    "label": "NVIDIA"
@@ -162,7 +163,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 11:30:19.306695",
+ "modified": "2026-12-08 18:11:46.327235",
  "modified_by": "Administrator",
  "module": "PDF Invoice AI",
  "name": "PDF AI Settings",
