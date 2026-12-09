@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import time
+import re
 
 import frappe
 import requests
@@ -26,7 +27,7 @@ PROVIDERS = {
     "Anthropic": {"key": "anthropic_api_key", "model": "anthropic_model", "default_model": "claude-sonnet-4-6"},
     "OpenAI": {"key": "openai_api_key", "model": "openai_model", "default_model": "gpt-4o"},
     "Gemini": {"key": "gemini_api_key", "model": "gemini_model", "default_model": "gemini-2.5-flash"},
-    "NVIDIA": {"key": "nvidia_api_key", "model": "nvidia_model", "default_model": "nvidia/nemotron-3.5-lightning-30b-a3b"},
+    "NVIDIA": {"key": "nvidia_api_key", "model": "nvidia_model", "default_model": "nvidia/nemotron-3.5-super-vl-120b-a12b"},
 }
 
 EXTRACTION_PROMPT = """You are an accounts-payable data extraction assistant.
@@ -36,8 +37,10 @@ Use null for anything that is not present on the document.
 
 {
   "document_type": "invoice | receipt | delivery_note | other",
-  "supplier_name": "name of the SELLER who issued the document",
-  "supplier_tax_id": "seller's tax number (GSTIN / VAT / TIN) or null",
+  "supplier_name": "the SELLER who ISSUED this document (see the rules below)",
+  "supplier_tax_id": "the seller's tax number (GSTIN / VAT / TIN) or null",
+  "buyer_name": "the party the document is billed TO (Bill To / Buyer / Customer)",
+  "buyer_tax_id": "the buyer's tax number or null",
   "invoice_number": "supplier's invoice / bill number",
   "invoice_date": "YYYY-MM-DD",
   "due_date": "YYYY-MM-DD or null",
@@ -57,12 +60,38 @@ Use null for anything that is not present on the document.
   "grand_total": 0
 }
 
-Rules:
+WHO IS THE SUPPLIER (very important):
+- This is a bill RECEIVED from a supplier. The supplier is the party that ISSUED it and
+  is owed the money. Usually this is the company in the letterhead or logo at the top, or
+  the "From", "Sold by", "Seller", "Vendor" or "Supplier" party, or the party whose bank
+  account details are shown for payment.
+- The party under "Bill To", "Billed To", "Invoice To", "Ship To", "Consignee", "Buyer",
+  "Customer" or "Sold To" is the BUYER. It is never the supplier. Put that party only in
+  buyer_name and buyer_tax_id. Never copy Bill To / Ship To details into supplier_name or
+  supplier_tax_id.
+
+Other rules:
 - rate is the unit price BEFORE tax. amount = qty x rate before tax.
 - Numbers must be plain numbers (no currency symbols or thousands separators).
-- The supplier is the seller, never the buyer / bill-to company.
 - One entry in items per line item. Do not invent lines or values.
 """
+
+def _build_prompt(settings):
+    """Adds our own company's details so the model knows which party is the buyer."""
+    prompt = EXTRACTION_PROMPT
+    company = (settings.get("company") or "").strip()
+    if company:
+        info = frappe.db.get_value("Company", company, ["company_name", "tax_id"], as_dict=True) or {}
+        prompt += "\nOUR company, the BUYER who received this bill, is: {0}".format(
+            info.get("company_name") or company
+        )
+        if info.get("tax_id"):
+            prompt += " (tax id {0})".format(info["tax_id"])
+        prompt += (
+            ".\nThe supplier is the OTHER party. If a party on the document matches our company, "
+            "it is the buyer, not the supplier.\n"
+        )
+    return prompt
 
 
 # --------------------------------------------------------------------------
@@ -71,13 +100,13 @@ Rules:
 def extract(pdf_bytes, provider, model_override, settings):
     """Returns (data_dict, model_label_used)."""
     api_key, model = _credentials(provider, model_override, settings)
+    prompt = _build_prompt(settings)
 
     if provider == "NVIDIA":
-        return _nvidia_extract(pdf_bytes, api_key, model, settings)
+        return _nvidia_extract(pdf_bytes, api_key, model, settings, prompt)
 
-    text = _call(provider, api_key, model, EXTRACTION_PROMPT, pdf_bytes, json_mode=True)
+    text = _call(provider, api_key, model, prompt, pdf_bytes, json_mode=True)
     return _parse_json(text), model
-
 
 def test(provider, settings):
     """Tiny text-only request to check that the key and model work."""
@@ -187,26 +216,60 @@ def _gemini(api_key, model, prompt, b64, json_mode):
 
 
 # ---- NVIDIA (OpenAI-compatible chat completions, no native PDF input) ----
-def _nvidia_extract(pdf_bytes, api_key, text_model, settings):
+def _nvidia_extract(pdf_bytes, api_key, text_model, settings, prompt):
     text = _pdf_text(pdf_bytes)
 
     # 1) PDF with selectable text -> text model
     if len(text.strip()) >= MIN_TEXT_CHARS:
-        prompt = EXTRACTION_PROMPT + '\n\nDocument text:\n"""\n' + text[:NVIDIA_MAX_TEXT_CHARS] + '\n"""'
-        out = _nvidia_chat(api_key, text_model, prompt)
+        full_prompt = prompt + '\n\nDocument text:\n"""\n' + text[:NVIDIA_MAX_TEXT_CHARS] + '\n"""'
+        out = _nvidia_chat(api_key, text_model, full_prompt)
         return _parse_json(out), "{0} (text)".format(text_model)
 
     # 2) Scanned PDF -> vision model with page images
     vision_model = settings.get("nvidia_vision_model") or NVIDIA_DEFAULT_VISION_MODEL
     images = _pdf_page_images(pdf_bytes)
-    content = [{"type": "text", "text": EXTRACTION_PROMPT}]
+    content = [{"type": "text", "text": prompt}]
     for img_b64 in images:
         content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + img_b64}})
     out = _nvidia_chat(api_key, vision_model, content)
     return _parse_json(out), "{0} (scanned pages)".format(vision_model)
 
-
 def _nvidia_chat(api_key, model, content):
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": content}],
+        "max_tokens": 8000,
+        "temperature": 0,
+        "stream": False,
+    }
+    if "nemotron" in model.lower():
+        # ask reasoning-capable Nemotron models to answer directly instead of "thinking" first
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+
+    data = _post(
+        NVIDIA_URL,
+        {
+            "Authorization": "Bearer " + api_key,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+        payload,
+    )
+    choices = data.get("choices") or []
+    if not choices:
+        frappe.throw(_("NVIDIA returned no answer."))
+    choice = choices[0]
+    message = choice.get("message") or {}
+    text = message.get("content") or ""
+    if not text.strip():
+        reason = choice.get("finish_reason")
+        frappe.logger("pdf_invoice_ai").error(
+            "NVIDIA empty content (finish_reason=%s): %s", reason, str(message)[:500]
+        )
+        frappe.throw(
+            _("NVIDIA returned an empty answer (finish reason: {0}). Try a different text model.").format(reason)
+        )
+    return text
     data = _post(
         NVIDIA_URL,
         {

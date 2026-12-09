@@ -11,6 +11,52 @@ MAX_PDF_BYTES = 30 * 1024 * 1024
 # --------------------------------------------------------------------------
 # Step 1: extraction (background job)
 # --------------------------------------------------------------------------
+def _norm(value):
+    return "".join(ch for ch in (value or "").lower() if ch.isalnum())
+
+
+def _our_company_ids(settings):
+    company = settings.get("company")
+    if not company:
+        return set(), set()
+    info = frappe.db.get_value("Company", company, ["company_name", "tax_id"], as_dict=True) or {}
+    names = {_norm(company), _norm(info.get("company_name"))} - {""}
+    tax_ids = {_norm(info.get("tax_id"))} - {""}
+    return names, tax_ids
+
+
+def _is_our_company(name, tax_id, names, tax_ids):
+    n, t = _norm(name), _norm(tax_id)
+    if t and t in tax_ids:
+        return True
+    if n:
+        for ours in names:
+            if n == ours or (min(len(n), len(ours)) >= 6 and (n in ours or ours in n)):
+                return True
+    return False
+
+
+def _fix_party_swap(data, settings):
+    """If the AI picked OUR company as the supplier (the Bill To party), fix or flag it."""
+    names, tax_ids = _our_company_ids(settings)
+    if not (names or tax_ids):
+        return ""
+    if not _is_our_company(data.get("supplier_name"), data.get("supplier_tax_id"), names, tax_ids):
+        return ""
+
+    buyer_name, buyer_tax = data.get("buyer_name"), data.get("buyer_tax_id")
+    buyer_is_us = _is_our_company(buyer_name, buyer_tax, names, tax_ids)
+    if (buyer_name or buyer_tax) and not buyer_is_us:
+        # the AI swapped the two parties: swap them back
+        data["supplier_name"], data["buyer_name"] = buyer_name, data.get("supplier_name")
+        data["supplier_tax_id"], data["buyer_tax_id"] = buyer_tax, data.get("supplier_tax_id")
+        return _("Note: supplier and buyer were swapped by the AI and have been corrected. Please check the supplier.")
+
+    data["supplier_name"] = None
+    data["supplier_tax_id"] = None
+    return _("Warning: the AI picked your own company (Bill To) as the supplier. "
+             "Select the correct supplier in the Supplier (override) field.")
+
 def _progress(import_name, message, user=None):
     """Show a live status line on the PDF Import form."""
     frappe.db.set_value("PDF Import", import_name, "error_message", message, update_modified=False)
@@ -39,13 +85,14 @@ def run_extraction(import_name, user=None):
         )
         data, model_used = ai_providers.extract(pdf_bytes, provider, doc.ai_model, settings)
         data = _normalize(data)
+        party_note = _fix_party_swap(data, settings)
 
         _progress(import_name, "3/3 Reply received. Saving the extracted data...", user)
         doc.reload()
         doc.extracted_json = json.dumps(data, indent=2, ensure_ascii=False)
         doc.model_used = "{0} / {1}".format(provider, model_used)
         doc.status = "Extracted"
-        doc.error_message = _totals_warning(data) or ""
+        doc.error_message = " ".join(filter(None, [party_note, _totals_warning(data)]))
         doc.save(ignore_permissions=True)
     except Exception as e:
         frappe.db.rollback()
