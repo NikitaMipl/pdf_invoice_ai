@@ -328,7 +328,7 @@ def _chat(url, api_key, model, prompt):
         {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 2000,
+            "max_tokens": 8000 if "openrouter" in url else 2000,
             "temperature": 0,
         },
     )
