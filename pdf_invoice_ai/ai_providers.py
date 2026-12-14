@@ -1,4 +1,4 @@
-"""Talks to the AI providers (Anthropic, OpenAI, Google Gemini, NVIDIA) over plain HTTPS.
+"""Talks to the AI providers (Anthropic, OpenAI, Google Gemini, NVIDIA, Groq, OpenRouter) over plain HTTPS.
 
 Only `requests` is needed, which Frappe already includes.
 NVIDIA scanned-PDF support additionally needs the optional `pymupdf` package.
@@ -23,11 +23,24 @@ NVIDIA_IMAGE_MAX_BYTES = 170 * 1024
 NVIDIA_MAX_TEXT_CHARS = 60000
 MIN_TEXT_CHARS = 80
 
+# Groq and OpenRouter: OpenAI-style chat APIs with free tiers. No PDF input, so we send the PDF text.
+CHAT_URLS = {
+    "Groq": "https://api.groq.com/openai/v1/chat/completions",
+    "OpenRouter": "https://openrouter.ai/api/v1/chat/completions",
+}
+CHAT_MAX_TEXT_CHARS = 12000
+
 PROVIDERS = {
     "Anthropic": {"key": "anthropic_api_key", "model": "anthropic_model", "default_model": "claude-sonnet-4-6"},
     "OpenAI": {"key": "openai_api_key", "model": "openai_model", "default_model": "gpt-4o"},
     "Gemini": {"key": "gemini_api_key", "model": "gemini_model", "default_model": "gemini-2.5-flash"},
     "NVIDIA": {"key": "nvidia_api_key", "model": "nvidia_model", "default_model": "nvidia/nemotron-3.5-super-vl-120b-a12b"},
+    "Groq": {"key": "groq_api_key", "model": "groq_model", "default_model": "openai/gpt-oss-120b"},
+    "OpenRouter": {
+        "key": "openrouter_api_key",
+        "model": "openrouter_model",
+        "default_model": "openrouter/free",
+    },
 }
 
 EXTRACTION_PROMPT = """You are an accounts-payable data extraction assistant.
@@ -104,6 +117,8 @@ def extract(pdf_bytes, provider, model_override, settings):
 
     if provider == "NVIDIA":
         return _nvidia_extract(pdf_bytes, api_key, model, settings, prompt)
+    if provider in CHAT_URLS:
+        return _chat_extract(provider, pdf_bytes, api_key, model, prompt)
 
     text = _call(provider, api_key, model, prompt, pdf_bytes, json_mode=True)
     return _parse_json(text), model
@@ -141,6 +156,8 @@ def _call(provider, api_key, model, prompt, pdf_bytes, json_mode):
         return _gemini(api_key, model, prompt, b64, json_mode)
     if provider == "NVIDIA":
         return _nvidia_chat(api_key, model, prompt)
+    if provider in CHAT_URLS:
+        return _chat(CHAT_URLS[provider], api_key, model, prompt)
     frappe.throw(_("Unknown AI provider: {0}").format(provider))
 
 
@@ -291,6 +308,39 @@ def _nvidia_chat(api_key, model, content):
     return (choices[0].get("message") or {}).get("content") or ""
 
 
+# ---- Groq / OpenRouter (OpenAI-style chat completions, text only) -------
+def _chat_extract(provider, pdf_bytes, api_key, model, prompt):
+    text = _pdf_text(pdf_bytes)
+    if len(text.strip()) < MIN_TEXT_CHARS:
+        frappe.throw(
+            _("This PDF has no selectable text (it looks scanned). {0} cannot read scanned PDFs. "
+              "Use Anthropic / OpenAI / Gemini for this file.").format(provider)
+        )
+    full_prompt = prompt + '\n\nDocument text:\n"""\n' + text[:CHAT_MAX_TEXT_CHARS] + '\n"""'
+    out = _chat(CHAT_URLS[provider], api_key, model, full_prompt)
+    return _parse_json(out), f"{model} (text)"
+
+
+def _chat(url, api_key, model, prompt):
+    data = _post(
+        url,
+        {"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 2000,
+            "temperature": 0,
+        },
+    )
+    choices = data.get("choices") or []
+    if not choices:
+        frappe.throw(_("The AI service returned no answer."))
+    text = (choices[0].get("message") or {}).get("content") or ""
+    if not text.strip():
+        frappe.throw(_("The AI service returned an empty answer. Try a different model."))
+    return text
+
+
 def _pdf_text(pdf_bytes):
     try:
         from pypdf import PdfReader
@@ -369,4 +419,4 @@ def _parse_json(text):
     try:
         return json.loads(text[start : end + 1])
     except json.JSONDecodeError:
-        frappe.throw(_("The AI response was not valid JSON. Please try extracting again."))
+        frappe.throw(_("The AI response was not valid JSON. Please try extracting again."))
