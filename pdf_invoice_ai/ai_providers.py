@@ -39,7 +39,7 @@ PROVIDERS = {
     "OpenRouter": {
         "key": "openrouter_api_key",
         "model": "openrouter_model",
-        "default_model": "openrouter/free",
+        "default_model": "meta/muse-ember-1.1:free",
     },
 }
 
