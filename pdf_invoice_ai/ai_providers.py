@@ -1,4 +1,4 @@
-"""Talks to the AI providers (Anthropic, OpenAI, Google Gemini, NVIDIA) over plain HTTPS.
+"""Talks to the AI providers (Anthropic, OpenAI, Google Gemini, NVIDIA, Groq, OpenRouter) over plain HTTPS.
 
 Only `requests` is needed, which Frappe already includes.
 NVIDIA scanned-PDF support additionally needs the optional `pymupdf` package.
@@ -23,11 +23,26 @@ NVIDIA_IMAGE_MAX_BYTES = 170 * 1024
 NVIDIA_MAX_TEXT_CHARS = 60000
 MIN_TEXT_CHARS = 80
 
+# Groq and OpenRouter: OpenAI-style chat APIs with free tiers. No PDF input, so we send the PDF text.
+CHAT_URLS = {
+    "Groq": "https://api.groq.com/openai/v1/chat/completions",
+    "OpenRouter": "https://openrouter.ai/api/v1/chat/completions",
+}
+CHAT_MAX_TEXT_CHARS = 24000
+# Vision models used for scanned PDFs (override with a groq_vision_model / openrouter_vision_model setting)
+CHAT_VISION_MODELS = {"Groq": "qwen/qwen3.8-27b", "OpenRouter": "openrouter/free"}
+
 PROVIDERS = {
     "Anthropic": {"key": "anthropic_api_key", "model": "anthropic_model", "default_model": "claude-sonnet-4-6"},
     "OpenAI": {"key": "openai_api_key", "model": "openai_model", "default_model": "gpt-4o"},
     "Gemini": {"key": "gemini_api_key", "model": "gemini_model", "default_model": "gemini-2.5-flash"},
     "NVIDIA": {"key": "nvidia_api_key", "model": "nvidia_model", "default_model": "nvidia/nemotron-3.5-super-vl-120b-a12b"},
+    "Groq": {"key": "groq_api_key", "model": "groq_model", "default_model": "openai/gpt-oss-120b"},
+    "OpenRouter": {
+        "key": "openrouter_api_key",
+        "model": "openrouter_model",
+        "default_model": "meta/muse-ember-1.1:free",
+    },
 }
 
 EXTRACTION_PROMPT = """You are an accounts-payable data extraction assistant.
@@ -104,6 +119,8 @@ def extract(pdf_bytes, provider, model_override, settings):
 
     if provider == "NVIDIA":
         return _nvidia_extract(pdf_bytes, api_key, model, settings, prompt)
+    if provider in CHAT_URLS:
+        return _chat_extract(provider, pdf_bytes, api_key, model, prompt, settings)
 
     text = _call(provider, api_key, model, prompt, pdf_bytes, json_mode=True)
     return _parse_json(text), model
@@ -141,6 +158,8 @@ def _call(provider, api_key, model, prompt, pdf_bytes, json_mode):
         return _gemini(api_key, model, prompt, b64, json_mode)
     if provider == "NVIDIA":
         return _nvidia_chat(api_key, model, prompt)
+    if provider in CHAT_URLS:
+        return _chat(CHAT_URLS[provider], api_key, model, prompt)[0]
     frappe.throw(_("Unknown AI provider: {0}").format(provider))
 
 
@@ -291,6 +310,56 @@ def _nvidia_chat(api_key, model, content):
     return (choices[0].get("message") or {}).get("content") or ""
 
 
+# ---- Groq / OpenRouter (OpenAI-style chat completions, text only) -------
+def _chat_extract(provider, pdf_bytes, api_key, model, prompt, settings):
+    text = _pdf_text(pdf_bytes)
+
+    # 1) PDF with selectable text -> text model
+    if len(text.strip()) >= MIN_TEXT_CHARS:
+        if len(text) > CHAT_MAX_TEXT_CHARS:
+            frappe.throw(
+                _("This PDF has too much text for the free {0} limits. Use a shorter PDF or another provider.").format(
+                    provider
+                )
+            )
+        full_prompt = prompt + '\n\nDocument text:\n"""\n' + text + '\n"""'
+        out, used = _chat(CHAT_URLS[provider], api_key, model, full_prompt)
+        return _parse_json(out), f"{used} (text)"
+
+    # 2) Scanned PDF -> vision model with page images
+    vision_model = settings.get(provider.lower() + "_vision_model") or CHAT_VISION_MODELS[provider]
+    content = [{"type": "text", "text": prompt}]
+    for img_b64 in _pdf_page_images(pdf_bytes):
+        content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + img_b64}})
+    out, used = _chat(CHAT_URLS[provider], api_key, vision_model, content)
+    return _parse_json(out), f"{used} (scanned pages)"
+
+
+def _chat(url, api_key, model, content):
+    """Returns (answer_text, model_that_answered). OpenRouter may pick the model, so we report it."""
+    data = _post(
+        url,
+        {"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": content}],
+            "max_tokens": 8000 if "openrouter" in url else 4000,
+            "temperature": 0,
+        },
+        retries=2,
+    )
+    choices = data.get("choices") or []
+    if not choices:
+        frappe.throw(_("The AI service returned no answer."))
+    choice = choices[0]
+    text = (choice.get("message") or {}).get("content") or ""
+    if choice.get("finish_reason") == "length":
+        frappe.throw(_("The AI answer was cut off before it finished. Try a shorter PDF or another model."))
+    if not text.strip():
+        frappe.throw(_("The AI service returned an empty answer. Try a different model."))
+    return text, data.get("model") or model
+
+
 def _pdf_text(pdf_bytes):
     try:
         from pypdf import PdfReader
@@ -334,7 +403,7 @@ def _pdf_page_images(pdf_bytes):
 
 
 # ---- shared helpers ------------------------------------------------------
-def _post(url, headers, payload):
+def _post(url, headers, payload, retries=0):
     logger = frappe.logger("pdf_invoice_ai")
     host = url.split("/")[2]
     started = time.time()
@@ -345,9 +414,25 @@ def _post(url, headers, payload):
         logger.error("Request to %s failed after %.1fs: %s", host, time.time() - started, str(e)[:200])
         frappe.throw(_("Could not reach the AI service: {0}").format(str(e)[:200]))
     logger.info("Reply from %s: HTTP %s after %.1fs", host, response.status_code, time.time() - started)
+    while response.status_code == 429 and retries > 0:
+        retries -= 1
+        wait = min(_retry_after(response), 30)
+        logger.info("Rate limited by %s, retrying in %ss", host, wait)
+        time.sleep(wait)
+        try:
+            response = requests.post(url, headers=headers, json=payload, timeout=TIMEOUT)
+        except requests.RequestException as e:
+            frappe.throw(_("Could not reach the AI service: {0}").format(str(e)[:200]))
     if response.status_code >= 400:
         frappe.throw(_("AI service error ({0}): {1}").format(response.status_code, _error_text(response)))
     return response.json()
+
+
+def _retry_after(response):
+    try:
+        return max(1, int(float(response.headers.get("retry-after", 15))))
+    except ValueError:
+        return 15
 
 
 def _error_text(response):

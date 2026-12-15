@@ -18,6 +18,12 @@
   "nvidia_section",
   "nvidia_api_key",
   "nvidia_model",
+  "groq_section",
+  "groq_api_key",
+  "groq_model",
+  "openrouter_section",
+  "openrouter_api_key",
+  "openrouter_model",
   "section_defaults",
   "company",
   "default_warehouse",
@@ -39,7 +45,7 @@
    "fieldname": "default_provider",
    "fieldtype": "Select",
    "label": "Default Provider",
-   "options": "Anthropic\nOpenAI\nGemini\nNVIDIA"
+   "options": "Anthropic\nOpenAI\nGemini\nNVIDIA\nGroq\nOpenRouter"
   },
   {
    "collapsible": 1,
@@ -158,12 +164,44 @@
    "fieldname": "nvidia_section",
    "fieldtype": "Section Break",
    "label": "NVIDIA"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "groq_section",
+   "fieldtype": "Section Break",
+   "label": "Groq"
+  },
+  {
+   "fieldname": "groq_api_key",
+   "fieldtype": "Password",
+   "label": "API Key"
+  },
+  {
+   "fieldname": "groq_model",
+   "fieldtype": "Data",
+   "label": "Model"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "openrouter_section",
+   "fieldtype": "Section Break",
+   "label": "OpenRouter"
+  },
+  {
+   "fieldname": "openrouter_api_key",
+   "fieldtype": "Password",
+   "label": "API Key"
+  },
+  {
+   "fieldname": "openrouter_model",
+   "fieldtype": "Data",
+   "label": "Model"
   }
  ],
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 18:11:46.327235",
+ "modified": "2026-12-14 06:05:02.264540",
  "modified_by": "Administrator",
  "module": "PDF Invoice AI",
  "name": "PDF AI Settings",
